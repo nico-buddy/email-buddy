@@ -1,0 +1,21 @@
+# 仓库内统一用 LF，签出时也用 LF。
+# 覆盖 Windows 上 core.autocrlf=true 带来的 "LF will be replaced by CRLF" 警告，
+# 避免同一文件在不同机器上产生无意义的整文件 diff。
+* text=auto eol=lf
+
+# Windows 原生脚本必须 CRLF，cmd.exe / PowerShell 对 LF 脚本解析不稳。
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制资源禁止换行符转换。
+*.png binary -eol
+*.jpg binary -eol
+*.jpeg binary -eol
+*.gif binary -eol
+*.ico binary -eol
+*.webp binary -eol
+*.pdf binary -eol
+*.zip binary -eol
+*.woff binary -eol
+*.woff2 binary -eol
