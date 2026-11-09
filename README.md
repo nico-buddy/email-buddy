@@ -2,16 +2,71 @@
 
 只读邮箱命令行工具 `emailb`，面向人和 AI agent。参考同构工具 jiraBuddy 的设计（只读命令、guard 限额、auto 输出格式、JSONL 审计、可注入测试）。
 
-## 安装与构建
+## 安装
+
+Node.js >= 20.12。包**没有发布到 npm**，从源码装。
+
+### A. `npm link`（开发用，推荐）
 
 ```powershell
 npm install
 npm run build        # 产出 dist/
+npm link             # 注册全局命令 emailb
+emailb --version     # emailb 0.1.0
+```
+
+全局是软链，指向源码目录。改完源码只需 `npm run build`，立即生效，不用重装。
+卸载：`npm unlink -g email-buddy`。
+
+### B. 装一份独立副本（只想用，不想带源码）
+
+```powershell
+npm install
+npm run build
+npm install -g .
+```
+
+也可以用 `npm pack` 生成 `email-buddy-0.1.0.tgz` 分发，再 `npm install -g ./email-buddy-0.1.0.tgz`。
+副本不跟随源码，改代码后要重新执行 `npm install -g .`。
+卸载：`npm uninstall -g email-buddy`。
+
+### C. 不安装
+
+```powershell
+node dist/cli.js doctor
+npm start -- doctor          # npm start 就是 node dist/cli.js
+```
+
+安装后先跑 `emailb doctor` 体检。若提示找不到 `emailb`，把 `npm prefix -g` 输出的目录加进 PATH（Windows 上该目录里应有 `emailb.cmd`）。
+
+### 配置在哪 —— 装完最容易踩的坑
+
+`emailb` 按 `--config` > `EMAILBUDDY_CONFIG` > `./emailb.config.json` > 用户配置的顺序找配置。
+**在项目目录外运行会读不到项目里的 `emailb.config.json`**，直接报 `Missing IMAP host`。三选一：
+
+把下面的 `<项目目录>` 换成 `emailBuddy` 的实际绝对路径（`git rev-parse --show-toplevel` 可查）：
+
+```powershell
+# 1. 每次显式指定
+emailb --config "<项目目录>\emailb.config.json" doctor
+
+# 2. 设成用户级环境变量（推荐，避免密码复制两份）
+setx EMAILBUDDY_CONFIG "<项目目录>\emailb.config.json"
+
+# 3. 复制配置到用户目录，之后任何目录都能直接跑
+mkdir %APPDATA%\emailb
+copy emailb.config.json %APPDATA%\emailb\config.json
+```
+
+`setx` 只对新开的终端生效。配置写法见「配置」一节。
+
+## 构建与测试
+
+```powershell
+npm run build        # tsc -> dist/
 npm run typecheck    # tsc 严格模式检查（含测试）
 npm test             # jest + ts-jest
 ```
-
-Node.js >= 20.12。
 
 ## 配置
 
