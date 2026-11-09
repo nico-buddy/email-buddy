@@ -1,0 +1,23 @@
+{
+  "host": "imap.example.com",
+  "port": 993,
+  "tls": true,
+  "user": "you@example.com",
+  "passwordEnv": "EMAILBUDDY_PASSWORD",
+  "defaultFolder": "INBOX",
+  "guard": {
+    "defaultLimit": 20,
+    "maxLimit": 100,
+    "maxAttachmentBytes": 52428800,
+    "maxBodyChars": 50000,
+    "requestTimeoutMs": 30000
+  },
+  "output": {
+    "format": "auto",
+    "maxColWidth": 60
+  },
+  "audit": {
+    "enabled": false,
+    "path": ""
+  }
+}
