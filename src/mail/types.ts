@@ -91,6 +91,30 @@ export interface DownloadedAttachment {
   contentType: string;
 }
 
+export interface SendAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
+export interface SendMailParams {
+  from?: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  attachments?: SendAttachment[];
+}
+
+export interface SentMessage {
+  messageId: string;
+  accepted: string[];
+  rejected: string[];
+  response: string;
+}
+
 export interface MailClient {
   account(): Promise<AccountInfo>;
   folders(): Promise<MailFolder[]>;
@@ -103,5 +127,6 @@ export interface MailClient {
     index: number,
     destination: string
   ): Promise<DownloadedAttachment>;
+  sendMail(params: SendMailParams): Promise<SentMessage>;
   close(): Promise<void>;
 }

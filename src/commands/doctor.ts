@@ -31,6 +31,11 @@ export async function runDoctorCommand(ctx: CommandContext): Promise<CommandResu
         ? `XOAUTH2 token (${ctx.config.authSource})`
         : `password (${ctx.config.auth.user}, ${ctx.config.authSource})`,
   });
+  checks.push({
+    check: "smtp",
+    status: "ok",
+    detail: `${ctx.config.smtp.host}:${ctx.config.smtp.port} (${ctx.config.smtp.secure ? "TLS" : "STARTTLS"}), from ${ctx.config.smtp.from}`,
+  });
 
   for (const warning of ctx.config.authWarnings) {
     checks.push({ check: "credential", status: "warn", detail: warning });
@@ -80,7 +85,7 @@ export async function runDoctorCommand(ctx: CommandContext): Promise<CommandResu
   checks.push({
     check: "mode",
     status: "ok",
-    detail: "read-only (no write commands registered)",
+    detail: "read + send (send requires --yes; --dry-run previews without network)",
   });
   void folderCount;
 

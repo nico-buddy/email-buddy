@@ -1,7 +1,7 @@
 {
   "name": "email-buddy",
   "version": "0.1.0",
-  "description": "Read-only email CLI for humans and AI agents (IMAP)",
+  "description": "Email CLI for humans and AI agents (IMAP read, SMTP send)",
   "bin": {
     "emailb": "dist/cli.js"
   },
@@ -22,20 +22,23 @@
   "keywords": [
     "email",
     "imap",
+    "smtp",
     "cli",
-    "read-only",
+    "send",
     "mcp-alternative"
   ],
   "license": "ISC",
   "dependencies": {
     "imapflow": "^1.0.221",
     "mailparser": "^3.7.4",
+    "nodemailer": "^7.0.13",
     "string-width": "^4.2.3"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
     "@types/mailparser": "^3.4.6",
     "@types/node": "^26.1.1",
+    "@types/nodemailer": "^7.0.12",
     "jest": "^30.4.2",
     "ts-jest": "^29.4.11",
     "typescript": "5.7"

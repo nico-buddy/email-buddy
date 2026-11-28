@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { ImapFlow } from "imapflow";
+import nodemailer from "nodemailer";
 import type {
   FetchMessageObject,
   ListResponse,
@@ -14,6 +15,7 @@ import { simpleParser } from "mailparser";
 import type { ResolvedConfig } from "../config/config";
 import { MailConnectionError, MailNotFoundError, UsageError } from "../errors";
 import { mapConnectError, mapOperationError } from "./imap-errors";
+import { mapSmtpError } from "./smtp-errors";
 import type {
   AccountInfo,
   DownloadedAttachment,
@@ -25,6 +27,8 @@ import type {
   MailMessage,
   MailSummary,
   MessageOptions,
+  SendMailParams,
+  SentMessage,
 } from "./types";
 
 export type { MailClient } from "./types";
@@ -56,6 +60,25 @@ export function createMailClient(config: ResolvedConfig): MailClient {
     connectionTimeout: timeoutMs,
     greetingTimeout: Math.min(timeoutMs, MAX_GREETING_TIMEOUT_MS),
     socketTimeout: timeoutMs,
+  });
+
+  const smtp = config.smtp;
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth:
+      config.auth.kind === "token"
+        ? {
+            type: "OAuth2",
+            user: config.auth.user,
+            accessToken: config.auth.accessToken,
+          }
+        : { user: config.auth.user, pass: config.auth.password },
+    connectionTimeout: timeoutMs,
+    greetingTimeout: Math.min(timeoutMs, MAX_GREETING_TIMEOUT_MS),
+    socketTimeout: timeoutMs,
+    tls: { rejectUnauthorized: smtp.rejectUnauthorized },
   });
 
   let connected: Promise<void> | null = null;
@@ -126,14 +149,39 @@ export function createMailClient(config: ResolvedConfig): MailClient {
     },
 
     async listMessages(params: ListMessagesParams): Promise<ListMessagesResult> {
+      const textFilters = textFiltersOf(params);
       const query = searchQueryOf(params);
       return withMailbox(params.folder, async () => {
         const found = await client.search(query, { uid: true });
         const uids = Array.isArray(found) ? found : [];
-        const total = uids.length;
+        if (uids.length === 0) {
+          return { messages: [], total: 0 };
+        }
 
         // IMAP search returns ascending UIDs (oldest first); list newest first.
-        const ordered = [...uids].sort((a, b) => b - a);
+        let ordered = [...uids].sort((a, b) => b - a);
+
+        // Text criteria are matched locally, never by the server. Some IMAP
+        // servers (imap.exmail.qq.com among them) silently ignore SEARCH keys
+        // carrying strings -- SUBJECT, FROM, TO, HEADER, even with CHARSET UTF-8
+        // -- and answer with ALL messages. Trusting that answer makes the CLI
+        // report every message as a match. Fetch envelopes (cheap, no bodies)
+        // for the date/flag-filtered candidates and filter them ourselves.
+        if (textFilters.length > 0) {
+          const matching: number[] = [];
+          for await (const message of client.fetch(
+            uids,
+            { uid: true, envelope: true },
+            { uid: true }
+          )) {
+            if (matchesTextFilters(message.envelope, textFilters)) {
+              matching.push(message.uid);
+            }
+          }
+          ordered = matching.sort((a, b) => b - a);
+        }
+
+        const total = ordered.length;
         const page = ordered.slice(params.startAt, params.startAt + params.limit);
         if (page.length === 0) {
           return { messages: [], total };
@@ -232,7 +280,35 @@ export function createMailClient(config: ResolvedConfig): MailClient {
       });
     },
 
+    async sendMail(params: SendMailParams): Promise<SentMessage> {
+      try {
+        const info = await transporter.sendMail({
+          from: params.from ?? smtp.from ?? config.auth.user,
+          to: params.to,
+          cc: params.cc,
+          bcc: params.bcc,
+          subject: params.subject,
+          text: params.text,
+          html: params.html,
+          attachments: params.attachments?.map((attachment) => ({
+            filename: attachment.filename,
+            content: attachment.content,
+            contentType: attachment.contentType,
+          })),
+        });
+        return {
+          messageId: typeof info.messageId === "string" ? info.messageId : "",
+          accepted: addressStrings(info.accepted),
+          rejected: addressStrings(info.rejected),
+          response: typeof info.response === "string" ? info.response : "",
+        };
+      } catch (err) {
+        throw mapSmtpError(err, smtp.host, smtp.port);
+      }
+    },
+
     async close(): Promise<void> {
+      transporter.close();
       if (!connected) {
         client.close();
         return;
@@ -249,23 +325,69 @@ export function createMailClient(config: ResolvedConfig): MailClient {
   };
 }
 
+function addressStrings(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : String(
+            (entry && typeof entry === "object" && (entry as { address?: string }).address) || entry
+          )
+    );
+  }
+  return typeof value === "string" && value ? [value] : [];
+}
+
 function toIso(value: string | Date | undefined): string {
   if (value === undefined) return "";
   return value instanceof Date ? value.toISOString() : value;
 }
 
+/**
+ * Only date and flag criteria go to IMAP SEARCH. Text criteria are applied in
+ * listMessages() after fetching envelopes -- see the note there.
+ */
 function searchQueryOf(params: ListMessagesParams): SearchObject {
   const query: SearchObject = {};
 
-  if (params.from !== undefined) query.from = params.from;
-  if (params.to !== undefined) query.to = params.to;
-  if (params.subject !== undefined) query.subject = params.subject;
   if (params.since !== undefined) query.since = isoDayToDate(params.since, "--since");
   if (params.before !== undefined) query.before = isoDayToDate(params.before, "--before");
   if (params.seen !== undefined) query.seen = params.seen;
   if (params.flagged !== undefined) query.flagged = params.flagged;
 
   return query;
+}
+
+type TextField = "from" | "to" | "subject";
+interface TextFilter {
+  field: TextField;
+  needle: string;
+}
+
+function textFiltersOf(params: ListMessagesParams): TextFilter[] {
+  const filters: TextFilter[] = [];
+  for (const field of ["from", "to", "subject"] as const) {
+    const value = params[field];
+    if (value !== undefined && value.trim() !== "") {
+      filters.push({ field, needle: value.trim().toLowerCase() });
+    }
+  }
+  return filters;
+}
+
+function matchesTextFilters(
+  envelope: MessageEnvelopeObject | undefined,
+  filters: TextFilter[]
+): boolean {
+  const env = envelope ?? {};
+  const haystack: Record<TextField, string> = {
+    subject: (env.subject ?? "").toLowerCase(),
+    // Include both the display name and the bare address so --from matches
+    // either "张三" or "zhangsan@example.com".
+    from: `${formatAddresses(env.from)} ${firstAddress(env.from)}`.toLowerCase(),
+    to: formatAddresses(env.to).toLowerCase(),
+  };
+  return filters.every((filter) => haystack[filter.field].includes(filter.needle));
 }
 
 function isoDayToDate(value: string, flag: string): Date {

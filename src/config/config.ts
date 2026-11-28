@@ -12,6 +12,8 @@ export interface GuardSettings {
   maxLimit: number;
   maxAttachmentBytes: number;
   maxBodyChars: number;
+  /** Max total recipients (to + cc + bcc) per send. */
+  maxRecipients: number;
   requestTimeoutMs: number;
 }
 
@@ -23,6 +25,16 @@ export interface OutputSettings {
 export interface AuditSettings {
   enabled: boolean;
   path: string | null;
+}
+
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  /** True for implicit TLS (465); false for STARTTLS (587). */
+  secure: boolean;
+  /** Default From header; --from on the send command overrides it. */
+  from: string;
+  rejectUnauthorized: boolean;
 }
 
 export type MailAuth =
@@ -41,6 +53,7 @@ export interface ResolvedConfig {
   /** Non-fatal notes about credential resolution, e.g. env shadowing a file value. */
   authWarnings: string[];
   defaultFolder: string;
+  smtp: SmtpSettings;
   guard: GuardSettings;
   output: OutputSettings;
   audit: AuditSettings;
@@ -76,6 +89,7 @@ interface ConfigFile {
   token?: unknown;
   tokenEnv?: unknown;
   defaultFolder?: unknown;
+  smtp?: unknown;
   guard?: unknown;
   output?: unknown;
   audit?: unknown;
@@ -86,6 +100,7 @@ const DEFAULT_GUARD: GuardSettings = {
   maxLimit: 100,
   maxAttachmentBytes: 50 * 1024 * 1024,
   maxBodyChars: 50_000,
+  maxRecipients: 50,
   requestTimeoutMs: 30000,
 };
 
@@ -149,6 +164,14 @@ export function loadConfig(
     ["emailb.config.json", asString(file.defaultFolder, "defaultFolder")],
   ]);
 
+  const smtp = resolveSmtpSettings(
+    host,
+    file.smtp,
+    env,
+    auth.user,
+    rejectUnauthorized
+  );
+
   return {
     host,
     port,
@@ -158,6 +181,7 @@ export function loadConfig(
     authSource,
     authWarnings,
     defaultFolder: defaultFolderPick.value ?? "INBOX",
+    smtp,
     guard: resolveGuardSettings(file.guard, env),
     output: resolveOutputSettings(file.output, env, overrides),
     audit: resolveAuditSettings(file.audit, env, overrides),
@@ -303,6 +327,76 @@ function resolveAuth(
   );
 }
 
+/**
+ * SMTP uses the same credentials as IMAP but a different endpoint. Derive the
+ * common hostnames so `send` works after the read-only setup; explicit config
+ * always wins for providers with unusual endpoints.
+ */
+function deriveSmtpHost(imapHost: string): string {
+  if (/^imap\./i.test(imapHost)) return `smtp.${imapHost.slice(5)}`;
+  if (/^outlook\.(office365|office)\.com$/i.test(imapHost)) return "smtp.office365.com";
+  return imapHost;
+}
+
+function normalizeSmtpHost(value: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(`smtp://${value.replace(/^\w+:\/\//, "")}`);
+  } catch {
+    throw new ConfigError(`smtp.host must be a hostname or IP (got "${value}")`);
+  }
+  if (!parsed.hostname) {
+    throw new ConfigError(`smtp.host must be a hostname or IP (got "${value}")`);
+  }
+  return value.replace(/^\w+:\/\//, "").replace(/\/+$/, "");
+}
+
+function resolveSmtpSettings(
+  imapHost: string,
+  value: unknown,
+  env: NodeJS.ProcessEnv,
+  user: string,
+  fallbackRejectUnauthorized: boolean
+): SmtpSettings {
+  const smtp = asObject(value, "smtp") ?? {};
+
+  const hostPick = pick<string>([
+    ["env", envString(env, "EMAILBUDDY_SMTP_HOST")],
+    ["emailb.config.json", asString(smtp.host, "smtp.host")],
+  ]);
+  const host = normalizeSmtpHost(hostPick.value ?? deriveSmtpHost(imapHost));
+
+  const portPick = pick<number>([
+    ["env", envPort(env, "EMAILBUDDY_SMTP_PORT")],
+    ["emailb.config.json", asPort(smtp.port, "smtp.port")],
+  ]);
+  const port = portPick.value ?? 465;
+
+  const securePick = pick<boolean>([
+    ["env", envBool(env, "EMAILBUDDY_SMTP_SECURE")],
+    ["emailb.config.json", asBool(smtp.secure, "smtp.secure")],
+  ]);
+  const secure = securePick.value ?? port === 465;
+
+  const fromPick = pick<string>([
+    ["env", envString(env, "EMAILBUDDY_SMTP_FROM")],
+    ["emailb.config.json", asString(smtp.from, "smtp.from")],
+  ]);
+
+  const rejectPick = pick<boolean>([
+    ["env", envBool(env, "EMAILBUDDY_SMTP_REJECT_UNAUTHORIZED")],
+    ["emailb.config.json", asBool(smtp.rejectUnauthorized, "smtp.rejectUnauthorized")],
+  ]);
+
+  return {
+    host,
+    port,
+    secure,
+    from: fromPick.value ?? user,
+    rejectUnauthorized: rejectPick.value ?? fallbackRejectUnauthorized,
+  };
+}
+
 function resolveGuardSettings(value: unknown, env: NodeJS.ProcessEnv): GuardSettings {
   const guard = asObject(value, "guard") ?? {};
 
@@ -325,6 +419,10 @@ function resolveGuardSettings(value: unknown, env: NodeJS.ProcessEnv): GuardSett
       env.EMAILBUDDY_MAX_BODY_CHARS ?? guard.maxBodyChars ?? DEFAULT_GUARD.maxBodyChars,
       "guard.maxBodyChars"
     ),
+    maxRecipients: toInteger(
+      env.EMAILBUDDY_MAX_RECIPIENTS ?? guard.maxRecipients ?? DEFAULT_GUARD.maxRecipients,
+      "guard.maxRecipients"
+    ),
     requestTimeoutMs: toInteger(
       env.EMAILBUDDY_REQUEST_TIMEOUT_MS ?? guard.requestTimeoutMs ?? DEFAULT_GUARD.requestTimeoutMs,
       "guard.requestTimeoutMs"
@@ -340,6 +438,9 @@ function resolveGuardSettings(value: unknown, env: NodeJS.ProcessEnv): GuardSett
   }
   if (settings.maxBodyChars < 1) {
     throw new ConfigError("guard.maxBodyChars must be >= 1");
+  }
+  if (settings.maxRecipients < 1) {
+    throw new ConfigError("guard.maxRecipients must be >= 1");
   }
   if (settings.requestTimeoutMs < 1) {
     throw new ConfigError("guard.requestTimeoutMs must be >= 1");

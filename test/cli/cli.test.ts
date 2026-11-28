@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { runCli, type CliDeps } from "../../src/main";
-import { MailConnectionError } from "../../src/errors";
+import { MailConnectionError, MailSendError } from "../../src/errors";
 import { createFakeMail, type FakeMail } from "../helpers/fake-mail";
 
 interface Captured {
@@ -60,7 +60,7 @@ describe("runCli", () => {
     for (const argv of [[], ["--help"], ["help"]]) {
       const { captured } = await run(argv);
       expect(captured.code).toBe(0);
-      expect(captured.out).toContain("emailb — read-only email CLI");
+      expect(captured.out).toContain("emailb — email CLI");
     }
   });
 
@@ -273,5 +273,104 @@ describe("runCli", () => {
     const { captured } = await run(["message", "1042", "--format", "csv"]);
     expect(captured.code).toBe(2);
     expect(captured.err).toContain("only valid for list commands");
+  });
+
+  it("refuses to send without --yes", async () => {
+    const { captured, mail } = await run([
+      "send", "--to", "bob@example.com", "--subject", "Hi", "--body", "Hello",
+    ]);
+    expect(captured.code).toBe(2);
+    expect(jsonOut(captured).reason).toContain("Refusing to send without --yes");
+    expect(mail.sendCalls).toHaveLength(0);
+  });
+
+  it("previews a message with --dry-run without sending", async () => {
+    const { captured, mail } = await run([
+      "send", "--to", "bob@example.com", "--subject", "Hi", "--body", "Hello", "--dry-run",
+    ]);
+    expect(captured.code).toBe(0);
+    const parsed = jsonOut(captured);
+    expect(parsed.command).toBe("send");
+    expect(parsed.data.dryRun).toBe(true);
+    expect(parsed.data.sent).toBe(false);
+    expect(parsed.data.bodyChars).toBe(5);
+    expect(mail.sendCalls).toHaveLength(0);
+  });
+
+  it("sends with cc, bcc, a body file and an attachment after --yes", async () => {
+    const cwd = tempDir();
+    fs.writeFileSync(path.join(cwd, "mail.txt"), "Hello from file");
+    fs.writeFileSync(path.join(cwd, "report.csv"), "a,b\n1,2\n");
+
+    const { captured, mail } = await run([
+      "send", "--to", "bob@example.com", "--to", "carol@example.com",
+      "--cc", "dave@example.com", "--bcc", "erin@example.com",
+      "--from", "sender@example.com", "--subject", "Report",
+      "--body-file", "mail.txt", "--attach", "report.csv", "--yes",
+    ], { cwd });
+
+    expect(captured.code).toBe(0);
+    const parsed = jsonOut(captured);
+    expect(parsed.data.sent).toBe(true);
+    expect(parsed.data.messageId).toBe("<fake@example.com>");
+    expect(mail.sendCalls).toHaveLength(1);
+    const sent = mail.sendCalls[0];
+    expect(sent.to).toEqual(["bob@example.com", "carol@example.com"]);
+    expect(sent.cc).toEqual(["dave@example.com"]);
+    expect(sent.bcc).toEqual(["erin@example.com"]);
+    expect(sent.from).toBe("sender@example.com");
+    expect(sent.text).toBe("Hello from file");
+    expect(sent.attachments?.[0].filename).toBe("report.csv");
+    expect(parsed.data.attachments[0].bytes).toBe(8);
+  });
+
+  it("supports HTML bodies and rejects conflicting body flags", async () => {
+    const { captured, mail } = await run([
+      "send", "--to", "bob@example.com", "--subject", "HTML",
+      "--html-body", "<p>Hi</p>", "--yes",
+    ]);
+    expect(captured.code).toBe(0);
+    expect(mail.sendCalls[0].html).toBe("<p>Hi</p>");
+
+    const conflict = await run([
+      "send", "--to", "bob@example.com", "--subject", "HTML",
+      "--body", "x", "--body-file", "x.txt", "--dry-run",
+    ]);
+    expect(conflict.captured.code).toBe(2);
+    expect(jsonOut(conflict.captured).reason).toContain("not both");
+  });
+
+  it("validates recipients and guard limits before sending", async () => {
+    const invalid = await run([
+      "send", "--to", "not-an-address", "--subject", "Hi", "--body", "Hello", "--dry-run",
+    ]);
+    expect(invalid.captured.code).toBe(2);
+    expect(jsonOut(invalid.captured).reason).toContain("Invalid email address");
+
+    const tooLong = await run([
+      "send", "--to", "bob@example.com", "--subject", "Hi",
+      "--body", "x".repeat(101), "--dry-run",
+    ], {
+      env: { ...baseEnv(), EMAILBUDDY_MAX_BODY_CHARS: "100" } as unknown as NodeJS.ProcessEnv,
+    });
+    expect(tooLong.captured.code).toBe(2);
+    expect(jsonOut(tooLong.captured).reason).toContain("guard.maxBodyChars");
+    expect(invalid.mail.sendCalls).toHaveLength(0);
+    expect(tooLong.mail.sendCalls).toHaveLength(0);
+  });
+
+  it("maps SMTP send failures to SEND with exit code 5", async () => {
+    const failing = createFakeMail({
+      sendError: new MailSendError("550 mailbox unavailable", "smtp.example.com"),
+    });
+    const { captured, mail } = await run([
+      "send", "--to", "bob@example.com", "--subject", "Hi", "--body", "Hello", "--yes",
+    ], {}, failing);
+    expect(captured.code).toBe(5);
+    const parsed = jsonOut(captured);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.code).toBe("SEND");
+    expect(parsed.reason).toContain("550 mailbox unavailable");
+    expect(mail.calls).toContain("close");
   });
 });

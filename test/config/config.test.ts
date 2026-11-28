@@ -206,11 +206,13 @@ describe("loadConfig", () => {
     expect(config.defaultFolder).toBe("Archive/2026");
   });
 
+  // homeDir must be isolated: otherwise the developer's real
+  // %APPDATA%/emailb/config.json leaks credentials into these negative cases.
   it("throws a helpful error when the host is missing", () => {
     expect(() =>
       loadConfig(
         {},
-        { env: withEnv({ EMAILBUDDY_USER: "u", EMAILBUDDY_PASSWORD: "p" }), cwd: tempDir() }
+        { env: withEnv({ EMAILBUDDY_USER: "u", EMAILBUDDY_PASSWORD: "p" }), cwd: tempDir(), homeDir: tempDir() }
       )
     ).toThrow(/Missing IMAP host/);
   });
@@ -219,7 +221,7 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig(
         {},
-        { env: withEnv({ EMAILBUDDY_HOST: "mail.local", EMAILBUDDY_PASSWORD: "p" }), cwd: tempDir() }
+        { env: withEnv({ EMAILBUDDY_HOST: "mail.local", EMAILBUDDY_PASSWORD: "p" }), cwd: tempDir(), homeDir: tempDir() }
       )
     ).toThrow(/Missing mailbox user/);
   });
@@ -228,7 +230,7 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig(
         {},
-        { env: withEnv({ EMAILBUDDY_HOST: "mail.local", EMAILBUDDY_USER: "u" }), cwd: tempDir() }
+        { env: withEnv({ EMAILBUDDY_HOST: "mail.local", EMAILBUDDY_USER: "u" }), cwd: tempDir(), homeDir: tempDir() }
       )
     ).toThrow(/EMAILBUDDY_PASSWORD/);
   });
@@ -339,6 +341,62 @@ describe("loadConfig", () => {
     expect(() => loadConfig({}, { cwd: dir })).toThrow(
       "audit.enabled is true but audit.path is not set"
     );
+  });
+
+  it("derives SMTP settings from the IMAP host and user", () => {
+    const config = loadConfig(
+      {},
+      {
+        env: withEnv({
+          EMAILBUDDY_HOST: "imap.exmail.qq.com",
+          EMAILBUDDY_USER: "you@example.com",
+          EMAILBUDDY_PASSWORD: "secret",
+        }),
+        cwd: tempDir(),
+      }
+    );
+
+    expect(config.smtp).toEqual({
+      host: "smtp.exmail.qq.com",
+      port: 465,
+      secure: true,
+      from: "you@example.com",
+      rejectUnauthorized: true,
+    });
+    expect(config.guard.maxRecipients).toBe(50);
+  });
+
+  it("maps Outlook IMAP hosts and reads smtp settings from the config file", () => {
+    const dir = tempDir();
+    fs.writeFileSync(
+      path.join(dir, "emailb.config.json"),
+      JSON.stringify({
+        host: "outlook.office365.com",
+        user: "you@example.com",
+        password: "secret",
+        smtp: { host: "smtp.custom.example", port: 587, secure: false, from: "sender@example.com" },
+      })
+    );
+
+    const config = loadConfig({}, { cwd: dir, env: withEnv({}) });
+    expect(config.smtp).toEqual({
+      host: "smtp.custom.example",
+      port: 587,
+      secure: false,
+      from: "sender@example.com",
+      rejectUnauthorized: true,
+    });
+
+    const overridden = loadConfig(
+      {},
+      {
+        cwd: dir,
+        env: withEnv({ EMAILBUDDY_SMTP_HOST: "env.smtp.example", EMAILBUDDY_SMTP_PORT: "2525", EMAILBUDDY_SMTP_SECURE: "true" }),
+      }
+    );
+    expect(overridden.smtp.host).toBe("env.smtp.example");
+    expect(overridden.smtp.port).toBe(2525);
+    expect(overridden.smtp.secure).toBe(true);
   });
 });
 

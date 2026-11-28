@@ -11,6 +11,7 @@ import { runFoldersCommand } from "./commands/folders";
 import { runListCommand } from "./commands/list";
 import { runMeCommand } from "./commands/me";
 import { runMessageCommand } from "./commands/message";
+import { runSendCommand } from "./commands/send";
 import type { CommandContext, CommandResult } from "./commands/types";
 import {
   loadConfig,
@@ -41,6 +42,7 @@ const COMMANDS = new Set([
   "get",
   "attachments",
   "attachment",
+  "send",
   "me",
   "doctor",
   "config",
@@ -61,7 +63,9 @@ interface CliValues {
   limit?: string;
   start?: string;
   from?: string;
-  to?: string;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
   subject?: string;
   since?: string;
   before?: string;
@@ -69,7 +73,14 @@ interface CliValues {
   seen?: boolean;
   flagged?: boolean;
   "body-limit"?: string;
+  body?: string;
+  "body-file"?: string;
   html?: boolean;
+  "html-body"?: string;
+  "html-file"?: string;
+  attach?: string[];
+  yes?: boolean;
+  "dry-run"?: boolean;
   out?: string;
   force?: boolean;
   "audit-log"?: string;
@@ -304,7 +315,9 @@ function parseCliArgs(argv: string[]): { values: CliValues; positionals: string[
         limit: { type: "string", short: "l" },
         start: { type: "string" },
         from: { type: "string" },
-        to: { type: "string" },
+        to: { type: "string", multiple: true },
+        cc: { type: "string", multiple: true },
+        bcc: { type: "string", multiple: true },
         subject: { type: "string" },
         since: { type: "string" },
         before: { type: "string" },
@@ -312,7 +325,14 @@ function parseCliArgs(argv: string[]): { values: CliValues; positionals: string[
         seen: { type: "boolean" },
         flagged: { type: "boolean" },
         "body-limit": { type: "string" },
+        body: { type: "string" },
+        "body-file": { type: "string" },
         html: { type: "boolean" },
+        "html-body": { type: "string" },
+        "html-file": { type: "string" },
+        attach: { type: "string", multiple: true },
+        yes: { type: "boolean" },
+        "dry-run": { type: "boolean" },
         out: { type: "string", short: "o" },
         force: { type: "boolean" },
         "audit-log": { type: "string" },
@@ -337,16 +357,19 @@ function validateCommandOptions(
   const isMessage = command === "message";
   const isAttachments = command === "attachments";
   const isAttachment = command === "attachment";
+  const isSend = command === "send";
 
   if (values.folder !== undefined && !FOLDER_COMMANDS.has(command)) {
     throw new UsageError("--folder is only valid for list, message, attachments and attachment");
   }
-  if (
-    (values.from !== undefined || values.to !== undefined || values.subject !== undefined ||
-      values.since !== undefined || values.before !== undefined) &&
-    !isList
-  ) {
-    throw new UsageError("--from/--to/--subject/--since/--before are only valid for list");
+  if (values.from !== undefined && !isList && !isSend) {
+    throw new UsageError("--from is only valid for list and send");
+  }
+  if ((values.to !== undefined || values.subject !== undefined) && !isList && !isSend) {
+    throw new UsageError("--to/--subject are only valid for list and send");
+  }
+  if ((values.since !== undefined || values.before !== undefined) && !isList) {
+    throw new UsageError("--since/--before are only valid for list");
   }
   if ((values.unseen || values.seen) && !isList) {
     throw new UsageError("--unseen/--seen are only valid for list");
@@ -363,6 +386,22 @@ function validateCommandOptions(
   if ((values["body-limit"] !== undefined || values.html) && !isMessage) {
     throw new UsageError("--body-limit/--html are only valid for message");
   }
+  if (
+    !isSend &&
+    (values.cc !== undefined ||
+      values.bcc !== undefined ||
+      values.body !== undefined ||
+      values["body-file"] !== undefined ||
+      values["html-body"] !== undefined ||
+      values["html-file"] !== undefined ||
+      values.attach !== undefined ||
+      values.yes ||
+      values["dry-run"])
+  ) {
+    throw new UsageError(
+      "--cc/--bcc/--body/--body-file/--html-body/--html-file/--attach/--yes/--dry-run are only valid for send"
+    );
+  }
   if (values.out !== undefined && !isAttachment) {
     throw new UsageError("--out is only valid for attachment");
   }
@@ -376,6 +415,9 @@ function validateCommandOptions(
   if (values.unseen && values.seen) {
     throw new UsageError("Use either --unseen or --seen, not both");
   }
+  if (isList && (values.to?.length ?? 0) > 1) {
+    throw new UsageError("--to accepts a single value for list; repeat --to only for send");
+  }
 
   if (isMessage || isAttachments) {
     if (args.length !== 1) {
@@ -387,10 +429,7 @@ function validateCommandOptions(
       throw new UsageError("Usage: emailb attachment <uid> <index>");
     }
   }
-  if (isList && args.length > 0) {
-    throw new UsageError(`Unexpected arguments: ${args.join(" ")}`);
-  }
-  if ((command === "folders" || command === "me" || command === "doctor") && args.length > 0) {
+  if ((isList || isSend || command === "folders" || command === "me" || command === "doctor") && args.length > 0) {
     throw new UsageError(`Unexpected arguments: ${args.join(" ")}`);
   }
 }
@@ -423,7 +462,7 @@ async function executeCommand(
       return runListCommand(ctx, {
         folder: options.folder,
         from: values.from,
-        to: values.to,
+        to: values.to?.[0],
         subject: values.subject,
         since: values.since,
         before: values.before,
@@ -457,6 +496,22 @@ async function executeCommand(
         cwd: options.cwd,
       });
     }
+    case "send":
+      return runSendCommand(ctx, {
+        from: values.from,
+        to: values.to ?? [],
+        cc: values.cc ?? [],
+        bcc: values.bcc ?? [],
+        subject: values.subject ?? "",
+        body: values.body,
+        bodyFile: values["body-file"],
+        htmlBody: values["html-body"],
+        htmlFile: values["html-file"],
+        attachments: values.attach ?? [],
+        cwd: options.cwd,
+        confirmed: Boolean(values.yes),
+        dryRun: Boolean(values["dry-run"]),
+      });
     case "me":
       return runMeCommand(ctx);
     case "doctor":
@@ -493,6 +548,10 @@ function auditTarget(
   }
   if (command === "attachment") {
     return `${folder} uid ${args[0]} #${args[1]}`;
+  }
+  if (command === "send") {
+    const recipients = [...(values.to ?? []), ...(values.cc ?? []), ...(values.bcc ?? [])].join(",");
+    return `to=${recipients} subject=${values.subject ?? ""}${values["dry-run"] ? " (dry-run)" : ""}`;
   }
   return undefined;
 }
@@ -572,7 +631,7 @@ async function maybeAudit(
   if (warning) stderr.write(`warning: ${warning}\n`);
 }
 
-const HELP = `emailb — read-only email CLI for humans and AI agents (IMAP)
+const HELP = `emailb — email CLI for humans and AI agents (IMAP + SMTP)
 
 Usage:
   emailb <command> [arguments] [options]
@@ -583,6 +642,7 @@ Commands:
   message <uid>         Show one message (alias: get)
   attachments <uid>     List attachments of a message
   attachment <uid> <n>  Download the n-th attachment of a message
+  send                  Send a message over SMTP (requires --yes)
   me                    Show the mailbox account in use
   doctor                Check config, connectivity and authentication
   config path           Print the config file in use
@@ -596,6 +656,20 @@ Search criteria (list):
       --unseen            Unread messages only
       --seen              Read messages only
       --flagged           Flagged messages only
+
+Send options:
+      --to <addr>           Recipient (repeatable; comma-separated also accepted)
+      --cc <addr>           Cc recipient (repeatable)
+      --bcc <addr>          Bcc recipient (repeatable)
+      --subject <text>      Subject
+      --from <addr>         Override the From address
+      --body <text>         Plain-text body
+      --body-file <path>    Read plain-text body from a file
+      --html-body <html>    HTML body
+      --html-file <path>    Read HTML body from a file
+      --attach <path>       Attachment (repeatable)
+      --yes                 Required to actually send
+      --dry-run             Preview without connecting to SMTP
 
 Options:
   -c, --config <path>       Config file
@@ -613,7 +687,7 @@ Options:
   -V, --version             Show version
 
 Exit codes:
-  0 ok | 1 IMAP request | 2 usage/config | 3 connection/auth | 4 timeout | 130 interrupted
+  0 ok | 1 request | 2 usage/config | 3 connection/auth | 4 timeout | 5 send | 130 interrupted
 
 Config discovery:
   --config > $EMAILBUDDY_CONFIG > ./emailb.config.json > user config
@@ -622,6 +696,8 @@ Config discovery:
 Environment:
   EMAILBUDDY_HOST, EMAILBUDDY_PORT, EMAILBUDDY_USER, EMAILBUDDY_PASSWORD
   EMAILBUDDY_TOKEN (XOAUTH2), EMAILBUDDY_FORMAT, EMAILBUDDY_CONFIG
+  SMTP: EMAILBUDDY_SMTP_HOST, EMAILBUDDY_SMTP_PORT, EMAILBUDDY_SMTP_SECURE,
+        EMAILBUDDY_SMTP_FROM, EMAILBUDDY_SMTP_REJECT_UNAUTHORIZED
   Legacy: IMAP_HOST, IMAP_PORT, IMAP_USER, IMAP_PASSWORD, IMAP_TOKEN
   .env in the current directory is loaded automatically
 
@@ -635,4 +711,7 @@ Examples:
   emailb message 1042 --html
   emailb attachments 1042
   emailb attachment 1042 1 --out ./downloads/
+  emailb send --to bob@example.com --subject Hi --body "Hello" --dry-run
+  emailb send --to bob@example.com --subject Hi --body "Hello" --yes
+  emailb send --to a@x.com --to b@x.com --subject Report --body-file ./mail.txt --attach ./report.pdf --yes
   emailb list --subject invoice --format csv`;

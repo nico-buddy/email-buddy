@@ -7,3 +7,6 @@ emailb.config.json.tmp-*
 logs/
 *.log
 .workbuddy/
+.workbuddy-ai/
+.zwork/
+%APPDATA%emailb/

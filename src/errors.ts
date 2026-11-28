@@ -5,6 +5,7 @@ export type ErrorCode =
   | "NOT_FOUND"
   | "CONNECTION"
   | "TIMEOUT"
+  | "SEND"
   | "UNKNOWN";
 
 export class UsageError extends Error {
@@ -58,6 +59,17 @@ export class MailNotFoundError extends Error {
   }
 }
 
+/** SMTP accepted the connection but refused the message itself. */
+export class MailSendError extends Error {
+  constructor(
+    message: string,
+    public readonly host: string
+  ) {
+    super(message);
+    this.name = "MailSendError";
+  }
+}
+
 export function describeError(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   if (err && typeof err === "object") {
@@ -75,6 +87,7 @@ export function errorCodeFor(err: unknown): ErrorCode {
   if (err instanceof MailTimeoutError) return "TIMEOUT";
   if (err instanceof MailConnectionError) return "CONNECTION";
   if (err instanceof MailNotFoundError) return "NOT_FOUND";
+  if (err instanceof MailSendError) return "SEND";
 
   if (err && typeof err === "object") {
     const cause = (err as { cause?: { code?: unknown } }).cause;
@@ -90,5 +103,6 @@ export function exitCodeFor(err: unknown): number {
   if (err instanceof MailAuthError) return 3;
   if (err instanceof MailTimeoutError) return 4;
   if (err instanceof MailConnectionError) return 3;
+  if (err instanceof MailSendError) return 5;
   return 1;
 }

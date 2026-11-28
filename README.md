@@ -1,6 +1,8 @@
 # emailBuddy
 
-只读邮箱命令行工具 `emailb`，面向人和 AI agent。参考同构工具 jiraBuddy 的设计（只读命令、guard 限额、auto 输出格式、JSONL 审计、可注入测试）。
+邮箱命令行工具 `emailb`，面向人和 AI agent。IMAP 读邮件，SMTP 发邮件。参考同构工具 jiraBuddy 的设计（guard 限额、auto 输出格式、JSONL 审计、可注入测试）。
+
+发送是唯一会改变外部状态的命令：必须显式加 `--yes`；`--dry-run` 可在不连 SMTP 的情况下预览。
 
 ## 安装
 
@@ -83,11 +85,16 @@ npm test             # jest + ts-jest
   "user": "you@example.com",
   "passwordEnv": "EMAILBUDDY_PASSWORD",
   "defaultFolder": "INBOX",
-  "guard": { "defaultLimit": 20, "maxLimit": 100, "maxAttachmentBytes": 52428800, "maxBodyChars": 50000, "requestTimeoutMs": 30000 },
+  "smtp": { "host": "smtp.example.com", "port": 465, "secure": true, "from": "you@example.com", "rejectUnauthorized": true },
+  "guard": { "defaultLimit": 20, "maxLimit": 100, "maxAttachmentBytes": 52428800, "maxBodyChars": 50000, "maxRecipients": 50, "requestTimeoutMs": 30000 },
   "output": { "format": "auto", "maxColWidth": 60 },
   "audit": { "enabled": false, "path": "" }
 }
 ```
+
+### SMTP 配置（发送）
+
+`send` 复用同一份账号与密码/token，但走 SMTP 端口。`smtp` 整段可省略：主机默认由 IMAP 主机推导（`imap.` → `smtp.`，`outlook.office365.com` → `smtp.office365.com`），端口默认 465（隐式 TLS），`secure` 默认按端口是否为 465 决定，`from` 默认取账号地址。服务商端点特殊时显式写 `smtp` 段。587 端口通常配 `"secure": false`（STARTTLS）。
 
 ## 凭据：三种写法
 
@@ -115,12 +122,14 @@ npm test             # jest + ts-jest
 
 - `EMAILBUDDY_HOST` / `EMAILBUDDY_PORT` / `EMAILBUDDY_USER` / `EMAILBUDDY_PASSWORD`
 - `EMAILBUDDY_TOKEN`：XOAUTH2 访问令牌（如 Exchange Online 的 OAuth token）
+- `EMAILBUDDY_SMTP_HOST` / `EMAILBUDDY_SMTP_PORT` / `EMAILBUDDY_SMTP_SECURE` / `EMAILBUDDY_SMTP_FROM` / `EMAILBUDDY_SMTP_REJECT_UNAUTHORIZED`：覆盖 SMTP 配置
+- `EMAILBUDDY_MAX_RECIPIENTS`、`EMAILBUDDY_MAX_BODY_CHARS`、`EMAILBUDDY_MAX_ATTACHMENT_BYTES`：发送限额
 - `EMAILBUDDY_FORMAT`、`EMAILBUDDY_CONFIG`、`EMAILBUDDY_AUDIT_LOG`
 - 当前目录的 `.env` 会自动加载
 
 安全提醒：明文会落盘。`emailb.config.json` 和 `.env` 已在 `.gitignore` 里，别手动改成跟踪；共享机器上把文件权限收紧。不要加 `--password` 命令行参数——密码会进进程列表和 shell 历史，比落盘更糟。
 
-## 命令（全部只读）
+## 命令
 
 ```
 emailb folders               列出邮箱文件夹
@@ -128,6 +137,7 @@ emailb list                  搜索邮件（别名 search）
 emailb message <uid>         看单封邮件（别名 get）
 emailb attachments <uid>     列附件
 emailb attachment <uid> <n>  下载第 n 个附件
+emailb send                  发送邮件（SMTP，需 --yes）
 emailb me                    当前账号
 emailb doctor                配置 / 连接 / 认证体检
 emailb config path           生效的配置文件路径
@@ -137,21 +147,43 @@ emailb config path           生效的配置文件路径
 
 输出格式 auto：终端进 table，管道/重定向进 json（AI agent 友好）。错误同样输出 json envelope（`ok:false, code, reason`）。
 
+`--from/--to/--subject` 在客户端按信封做不区分大小写的子串匹配（可匹配显示名或邮箱地址），不下发给 IMAP SEARCH：部分服务器（如 imap.exmail.qq.com）会静默忽略带字符串的 SEARCH 条件并返回全部邮件。`--since/--before/--unseen/--seen/--flagged` 仍由服务端过滤，因此带文本条件时会先按日期/标志缩小范围，再拉取信封做本地匹配。
+
+## 发送邮件
+
+`send` 是最容易误触的命令，所以默认不发：必须显式 `--yes`。`--dry-run` 只做本地校验并输出预览，不连 SMTP。
+
+```bash
+emailb send --to bob@example.com --subject Hi --body "Hello" --dry-run
+emailb send --to bob@example.com --subject Hi --body "Hello" --yes
+emailb send --to a@x.com --to b@x.com --cc c@x.com \
+  --subject Report --body-file ./mail.txt --attach ./report.pdf --yes
+emailb send --to bob@example.com --subject HTML --html-body '<p>Hi</p>' --yes
+```
+
+- `--to/--cc/--bcc` 可重复，也可逗号/分号分隔；只接受裸邮箱地址，不带显示名。
+- `--body` 与 `--body-file` 二选一；`--html-body` 与 `--html-file` 二选一；两者可同时提供，生成多部分邮件。
+- `--attach` 可重复，按原文件名发送；附件总大小受 `guard.maxAttachmentBytes` 限制。
+- `--from` 覆盖默认发件人；默认取 `smtp.from` 或账号地址。
+- 收件人总数受 `guard.maxRecipients` 限制；正文与 HTML 字符数合计受 `guard.maxBodyChars` 限制。
+- 发信**不保证**写入「已发送」文件夹，取决于服务商。需要留档时开审计日志（记录收件人和主题，不记录正文）。
+- `--format csv|tsv` 不适用于 `send`，用 `auto|table|json`。
+
 ## 退出码
 
-`0` ok | `1` IMAP 请求失败 | `2` 用法/配置 | `3` 连接/认证 | `4` 超时 | `130` 中断
+`0` ok | `1` 请求失败 | `2` 用法/配置 | `3` 连接/认证 | `4` 超时 | `5` SMTP 拒信等发送失败 | `130` 中断
 
 ## 常见邮箱参数
 
-| 邮箱 | host | port |
-|---|---|---|
-| 腾讯企业邮箱 / 企业微信邮箱 | imap.exmail.qq.com | 993（海外节点 hwimap.exmail.qq.com；信创版 xcimap.exmail.qq.com） |
-| Exchange / Microsoft 365 | outlook.office365.com | 993 |
-| Gmail | imap.gmail.com | 993（需应用专用密码） |
-| QQ 邮箱 | imap.qq.com | 993（需授权码） |
-| 163 邮箱 | imap.163.com | 993（需授权码） |
+| 邮箱 | IMAP host | IMAP port | SMTP host | SMTP port |
+|---|---|---|---|---|
+| 腾讯企业邮箱 / 企业微信邮箱 | imap.exmail.qq.com | 993（海外 hwimap.exmail.qq.com；信创 xcimap.exmail.qq.com） | smtp.exmail.qq.com | 465 |
+| Exchange / Microsoft 365 | outlook.office365.com | 993 | smtp.office365.com | 587（STARTTLS） |
+| Gmail | imap.gmail.com | 993（需应用专用密码） | smtp.gmail.com | 465（需应用专用密码） |
+| QQ 邮箱 | imap.qq.com | 993（需授权码） | smtp.qq.com | 465（需授权码） |
+| 163 邮箱 | imap.163.com | 993（需授权码） | smtp.163.com | 465（需授权码） |
 
-首次使用建议：`emailb doctor` 验证配置与连通性。
+用海外/信创 IMAP 节点（`hwimap.*`、`xcimap.*`）时自动推导的 SMTP 主机**不对**，必须显式配置 `smtp.host`。首次使用建议：`emailb doctor` 验证配置与连通性，它会同时显示 SMTP 端点。
 
 ## 对接企业微信邮箱
 
@@ -184,7 +216,7 @@ emailb doctor
 
 ## 设计说明
 
-- 依赖仅 3 个：`imapflow`（IMAP 客户端）、`mailparser`（MIME 解析）、`string-width`（表格对齐）。
-- guard 限额防止失控输出：`maxLimit` 封顶分页大小，`maxBodyChars` 封顶正文长度，`maxAttachmentBytes` 封顶下载体积，`requestTimeoutMs` 覆盖连接与 socket 超时。
-- 只读：没有注册任何写命令（不发送、不删除、不移动邮件）。
-- 测试通过注入 fake MailClient 覆盖 CLI 全链路（`test/helpers/fake-mail.ts`）；真实 IMAP 交互用 `doctor` 验证。
+- 依赖 4 个：`imapflow`（IMAP）、`nodemailer`（SMTP）、`mailparser`（MIME 解析）、`string-width`（表格对齐）。
+- guard 限额：`maxLimit` 封顶分页大小，`maxBodyChars` 封顶正文，`maxAttachmentBytes` 封顶附件下载/发送体积，`maxRecipients` 封顶单封收件人数，`requestTimeoutMs` 覆盖连接与 socket 超时。
+- 写命令只有 `send`：必须显式 `--yes`，`--dry-run` 不触网；没有删除、移动邮件命令。
+- 测试通过注入 fake MailClient 覆盖 CLI 全链路（`test/helpers/fake-mail.ts`）；真实 IMAP/SMTP 连通性用 `doctor` 与一次 `--dry-run` 验证。

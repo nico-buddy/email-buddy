@@ -12,6 +12,8 @@ import type {
   MailMessage,
   MailSummary,
   MessageOptions,
+  SendMailParams,
+  SentMessage,
 } from "../../src/mail/types";
 
 export function fakeSummary(overrides: Partial<MailSummary> = {}): MailSummary {
@@ -58,14 +60,18 @@ export interface FakeMailOptions {
   account?: Partial<AccountInfo>;
   listError?: Error;
   accountError?: Error;
+  sendError?: Error;
+  sendResult?: Partial<SentMessage>;
 }
 
 export interface FakeMail extends MailClient {
   calls: string[];
+  sendCalls: SendMailParams[];
 }
 
 export function createFakeMail(options: FakeMailOptions = {}): FakeMail {
   const calls: string[] = [];
+  const sendCalls: SendMailParams[] = [];
 
   const folders: MailFolder[] = options.folders ?? [
     { path: "INBOX", name: "INBOX", delimiter: "/", specialUse: "\\Inbox", subscribed: true },
@@ -105,6 +111,7 @@ export function createFakeMail(options: FakeMailOptions = {}): FakeMail {
 
   return {
     calls,
+    sendCalls,
 
     async account(): Promise<AccountInfo> {
       calls.push("account");
@@ -191,6 +198,19 @@ export function createFakeMail(options: FakeMailOptions = {}): FakeMail {
         bytes: content.byteLength,
         filename: target.filename,
         contentType: target.contentType,
+      };
+    },
+
+    async sendMail(params: SendMailParams): Promise<SentMessage> {
+      calls.push("send");
+      sendCalls.push(params);
+      if (options.sendError) throw options.sendError;
+      return {
+        messageId: "<fake@example.com>",
+        accepted: params.to,
+        rejected: [],
+        response: "250 OK",
+        ...options.sendResult,
       };
     },
 
