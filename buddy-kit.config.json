@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "email",
+  "version_string": "0.1.0",
+  "description": "邮件读写 CLI（emailb，IMAP 读 / SMTP 发）与路由 playbook",
+  "cli": {
+    "bin": "emailb",
+    "path": ".",
+    "bundle": "dist/emailb"
+  },
+  "playbook": {
+    "skill": "email-playbook",
+    "base": "skills/base"
+  },
+  "targets": [
+    "workbuddy",
+    "claude-code",
+    "cursor",
+    "agent-plugin"
+  ]
+}

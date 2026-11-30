@@ -10,3 +10,7 @@ logs/
 .workbuddy-ai/
 .zwork/
 %APPDATA%emailb/
+
+# 本地验证归档（不提交）
+dist-archived-*/
+dist-old-*/

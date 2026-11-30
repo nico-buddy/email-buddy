@@ -14,7 +14,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/cli.js",
     "test": "jest --runInBand",
-    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "bundle": "node scripts/bundle.mjs"
   },
   "engines": {
     "node": ">=20.12"
@@ -41,6 +42,7 @@
     "@types/nodemailer": "^7.0.12",
     "jest": "^30.4.2",
     "ts-jest": "^29.4.11",
-    "typescript": "5.7"
+    "typescript": "5.7",
+    "esbuild": "^0.25.0"
   }
 }
